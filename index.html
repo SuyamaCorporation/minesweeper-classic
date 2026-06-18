@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>731. マインスイーパ（古典）</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { font-family: system-ui, -apple-system, "Hiragino Sans", sans-serif; }
+  .cell { width: 26px; height: 26px; display: inline-flex; align-items: center; justify-content: center; font-weight: 700; font-family: ui-monospace, monospace; user-select: none; box-sizing: border-box; }
+  .cell-closed { background: #475569; border-top: 2px solid #64748b; border-left: 2px solid #64748b; border-right: 2px solid #1e293b; border-bottom: 2px solid #1e293b; cursor: pointer; }
+  .cell-closed:hover { background: #52617a; }
+  .cell-open { background: #1e293b; border: 1px solid #0f172a; }
+  .cell-mine { background: #be123c; border: 1px solid #881337; animation: explode 0.4s ease-out; }
+  .cell-flag { color: #f97316; }
+  @keyframes explode { 0%{ transform: scale(0.5); } 50%{ transform: scale(1.2); } 100%{ transform: scale(1); } }
+  .c1{color:#60a5fa} .c2{color:#34d399} .c3{color:#fb7185} .c4{color:#a78bfa}
+  .c5{color:#fbbf24} .c6{color:#22d3ee} .c7{color:#f472b6} .c8{color:#94a3b8}
+  .toast { position: fixed; top: 1rem; left: 50%; transform: translateX(-50%); padding: 0.5rem 1rem; background: #1e293b; border: 1px solid #475569; border-radius: 0.375rem; z-index: 50; }
+</style>
+</head>
+<body class="bg-slate-900 text-slate-100 min-h-screen">
+<header class="border-b border-slate-700 px-6 py-4">
+  <h1 class="text-2xl font-bold text-emerald-400">731. マインスイーパ（古典）</h1>
+  <p class="text-sm text-slate-400">9x9/16x16/16x30 + 初手安全保証 + 統計30戦</p>
+</header>
+<main class="px-4 py-4 max-w-6xl mx-auto">
+  <section class="bg-slate-800 rounded p-4 mb-4 flex flex-wrap gap-3 items-center">
+    <div>
+      <label for="difficulty" class="block text-xs text-slate-400">難易度</label>
+      <select id="difficulty" class="bg-slate-700 rounded p-1 text-sm" aria-label="難易度選択">
+        <option value="easy">初級 9x9 (10)</option>
+        <option value="medium">中級 16x16 (40)</option>
+        <option value="hard">上級 16x30 (99)</option>
+      </select>
+    </div>
+    <button id="new-btn" class="bg-emerald-600 hover:bg-emerald-500 px-4 py-2 rounded text-sm" aria-label="新規ゲーム開始">新規ゲーム</button>
+    <div class="ml-auto flex gap-4 text-sm">
+      <div>残機雷: <span id="mines-left" class="font-mono text-rose-300">10</span></div>
+      <div>経過: <span id="timer" class="font-mono text-amber-300">0</span>s</div>
+      <div>状態: <span id="status" class="font-bold text-emerald-300">準備中</span></div>
+    </div>
+  </section>
+
+  <section class="bg-slate-800 rounded p-4 mb-4 overflow-x-auto">
+    <div id="board" class="inline-block leading-none" role="grid" aria-label="マインスイーパ盤面"></div>
+    <p class="mt-2 text-xs text-slate-400">左クリック=開く / 右クリック=フラグ / 数字クリックで周囲フラグが揃っていれば一括展開</p>
+  </section>
+
+  <section class="bg-slate-800 rounded p-4">
+    <h2 class="text-lg font-bold text-emerald-300 mb-2">統計（直近30戦）</h2>
+    <div id="stats" class="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm"></div>
+    <button id="clear-stats" class="mt-3 bg-slate-700 hover:bg-rose-700 px-3 py-1 rounded text-xs" aria-label="統計クリア">統計クリア</button>
+  </section>
+</main>
+<div id="toast" class="hidden toast" role="status"></div>
+<footer class="px-6 py-3 text-xs text-slate-500 border-t border-slate-700 mt-4">
+  静的 SPA・Tailwind CDN のみ・外部送信ゼロ・localStorage 永続化
+</footer>
+
+<script>
+'use strict';
+const STORAGE_KEY = 'app731-stats';
+const CONFIGS = {
+  easy:   { rows: 9,  cols: 9,  mines: 10 },
+  medium: { rows: 16, cols: 16, mines: 40 },
+  hard:   { rows: 16, cols: 30, mines: 99 }
+};
+
+const state = {
+  difficulty: 'easy',
+  rows: 9, cols: 9, mines: 10,
+  board: [],
+  revealed: [],
+  flagged: [],
+  status: 'pending', // pending, playing, won, lost
+  startTime: 0,
+  elapsed: 0,
+  timerHandle: null,
+  firstClick: true
+};
+
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.remove('hidden');
+  setTimeout(() => el.classList.add('hidden'), 1800);
+}
+
+function loadStats() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return [];
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr : [];
+  } catch (e) { return []; }
+}
+
+function saveStats(arr) {
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(arr.slice(-30))); } catch (e) {}
+}
+
+function pushResult(result) {
+  const stats = loadStats();
+  stats.push({
+    diff: state.difficulty,
+    win: result === 'won',
+    time: state.elapsed,
+    ts: Date.now()
+  });
+  saveStats(stats);
+  renderStats();
+}
+
+function renderStats() {
+  const stats = loadStats();
+  const con = document.getElementById('stats');
+  const total = stats.length;
+  const wins = stats.filter(s => s.win).length;
+  const rate = total ? Math.round(wins / total * 100) : 0;
+  const byDiff = {};
+  ['easy','medium','hard'].forEach(d => {
+    const sub = stats.filter(s => s.diff === d);
+    const winTimes = sub.filter(s => s.win).map(s => s.time);
+    byDiff[d] = {
+      total: sub.length,
+      wins: winTimes.length,
+      best: winTimes.length ? Math.min(...winTimes) : '-'
+    };
+  });
+  con.innerHTML = `
+    <div class="bg-slate-900 rounded p-2"><div class="text-xs text-slate-400">総戦</div><div class="text-lg font-bold">${total}</div></div>
+    <div class="bg-slate-900 rounded p-2"><div class="text-xs text-slate-400">勝率</div><div class="text-lg font-bold text-emerald-300">${rate}%</div></div>
+    <div class="bg-slate-900 rounded p-2"><div class="text-xs text-slate-400">勝/負</div><div class="text-lg font-bold">${wins}/${total - wins}</div></div>
+    <div class="bg-slate-900 rounded p-2"><div class="text-xs text-slate-400">ベスト（初級）</div><div class="text-lg font-bold text-amber-300">${byDiff.easy.best}${typeof byDiff.easy.best === 'number' ? 's' : ''}</div></div>
+    <div class="bg-slate-900 rounded p-2 col-span-1 md:col-span-4 text-xs space-y-1">
+      <div>初級: ${byDiff.easy.wins}/${byDiff.easy.total} ベスト ${byDiff.easy.best}${typeof byDiff.easy.best==='number'?'s':''}</div>
+      <div>中級: ${byDiff.medium.wins}/${byDiff.medium.total} ベスト ${byDiff.medium.best}${typeof byDiff.medium.best==='number'?'s':''}</div>
+      <div>上級: ${byDiff.hard.wins}/${byDiff.hard.total} ベスト ${byDiff.hard.best}${typeof byDiff.hard.best==='number'?'s':''}</div>
+    </div>
+  `;
+}
+
+function newGame() {
+  const cfg = CONFIGS[state.difficulty];
+  state.rows = cfg.rows;
+  state.cols = cfg.cols;
+  state.mines = cfg.mines;
+  state.board = Array.from({length: cfg.rows}, () => Array(cfg.cols).fill(0));
+  state.revealed = Array.from({length: cfg.rows}, () => Array(cfg.cols).fill(false));
+  state.flagged = Array.from({length: cfg.rows}, () => Array(cfg.cols).fill(false));
+  state.status = 'pending';
+  state.firstClick = true;
+  state.elapsed = 0;
+  if (state.timerHandle) { clearInterval(state.timerHandle); state.timerHandle = null; }
+  document.getElementById('timer').textContent = '0';
+  document.getElementById('mines-left').textContent = cfg.mines;
+  document.getElementById('status').textContent = '準備中';
+  document.getElementById('status').className = 'font-bold text-emerald-300';
+  render();
+}
+
+function placeMines(safeR, safeC) {
+  // safe zone: (safeR, safeC) + 8 neighbors
+  const safe = new Set();
+  for (let dr = -1; dr <= 1; dr++) {
+    for (let dc = -1; dc <= 1; dc++) {
+      const r = safeR + dr, c = safeC + dc;
+      if (r >= 0 && r < state.rows && c >= 0 && c < state.cols) {
+        safe.add(r * state.cols + c);
+      }
+    }
+  }
+  const positions = [];
+  for (let i = 0; i < state.rows * state.cols; i++) {
+    if (!safe.has(i)) positions.push(i);
+  }
+  // Fisher-Yates partial shuffle
+  for (let i = 0; i < state.mines && i < positions.length; i++) {
+    const j = i + Math.floor(Math.random() * (positions.length - i));
+    [positions[i], positions[j]] = [positions[j], positions[i]];
+    const r = Math.floor(positions[i] / state.cols);
+    const c = positions[i] % state.cols;
+    state.board[r][c] = -1;
+  }
+  // compute numbers
+  for (let r = 0; r < state.rows; r++) {
+    for (let c = 0; c < state.cols; c++) {
+      if (state.board[r][c] === -1) continue;
+      let cnt = 0;
+      for (let dr = -1; dr <= 1; dr++) {
+        for (let dc = -1; dc <= 1; dc++) {
+          if (dr === 0 && dc === 0) continue;
+          const nr = r + dr, nc = c + dc;
+          if (nr >= 0 && nr < state.rows && nc >= 0 && nc < state.cols && state.board[nr][nc] === -1) cnt++;
+        }
+      }
+      state.board[r][c] = cnt;
+    }
+  }
+}
+
+function startTimer() {
+  state.startTime = Date.now();
+  state.timerHandle = setInterval(() => {
+    state.elapsed = Math.floor((Date.now() - state.startTime) / 1000);
+    document.getElementById('timer').textContent = state.elapsed;
+  }, 500);
+}
+
+function reveal(r, c) {
+  if (r < 0 || r >= state.rows || c < 0 || c >= state.cols) return;
+  if (state.revealed[r][c] || state.flagged[r][c]) return;
+  state.revealed[r][c] = true;
+  if (state.board[r][c] === 0) {
+    for (let dr = -1; dr <= 1; dr++) {
+      for (let dc = -1; dc <= 1; dc++) {
+        if (dr === 0 && dc === 0) continue;
+        reveal(r + dr, c + dc);
+      }
+    }
+  }
+}
+
+function checkWin() {
+  for (let r = 0; r < state.rows; r++) {
+    for (let c = 0; c < state.cols; c++) {
+      if (state.board[r][c] !== -1 && !state.revealed[r][c]) return false;
+    }
+  }
+  return true;
+}
+
+function onLeftClick(r, c) {
+  if (state.status === 'won' || state.status === 'lost') return;
+  if (state.flagged[r][c]) return;
+  if (state.firstClick) {
+    placeMines(r, c);
+    state.firstClick = false;
+    state.status = 'playing';
+    document.getElementById('status').textContent = 'プレイ中';
+    startTimer();
+  }
+  if (state.revealed[r][c]) {
+    // chord: if flags around equals number, reveal others
+    if (state.board[r][c] > 0) {
+      let flagCnt = 0;
+      for (let dr = -1; dr <= 1; dr++) {
+        for (let dc = -1; dc <= 1; dc++) {
+          const nr = r + dr, nc = c + dc;
+          if (nr >= 0 && nr < state.rows && nc >= 0 && nc < state.cols && state.flagged[nr][nc]) flagCnt++;
+        }
+      }
+      if (flagCnt === state.board[r][c]) {
+        for (let dr = -1; dr <= 1; dr++) {
+          for (let dc = -1; dc <= 1; dc++) {
+            if (dr === 0 && dc === 0) continue;
+            const nr = r + dr, nc = c + dc;
+            if (nr >= 0 && nr < state.rows && nc >= 0 && nc < state.cols && !state.flagged[nr][nc] && !state.revealed[nr][nc]) {
+              if (state.board[nr][nc] === -1) {
+                state.revealed[nr][nc] = true;
+                gameOver(false);
+                return;
+              }
+              reveal(nr, nc);
+            }
+          }
+        }
+        if (checkWin()) gameOver(true); else render();
+      }
+    }
+    return;
+  }
+  if (state.board[r][c] === -1) {
+    state.revealed[r][c] = true;
+    gameOver(false);
+    return;
+  }
+  reveal(r, c);
+  if (checkWin()) gameOver(true); else render();
+}
+
+function onRightClick(r, c) {
+  if (state.status === 'won' || state.status === 'lost') return;
+  if (state.revealed[r][c]) return;
+  state.flagged[r][c] = !state.flagged[r][c];
+  updateMinesLeft();
+  render();
+}
+
+function updateMinesLeft() {
+  let flags = 0;
+  for (let r = 0; r < state.rows; r++) {
+    for (let c = 0; c < state.cols; c++) {
+      if (state.flagged[r][c]) flags++;
+    }
+  }
+  document.getElementById('mines-left').textContent = state.mines - flags;
+}
+
+function gameOver(win) {
+  if (state.timerHandle) { clearInterval(state.timerHandle); state.timerHandle = null; }
+  state.status = win ? 'won' : 'lost';
+  // reveal all on loss
+  if (!win) {
+    for (let r = 0; r < state.rows; r++) {
+      for (let c = 0; c < state.cols; c++) {
+        if (state.board[r][c] === -1) state.revealed[r][c] = true;
+      }
+    }
+  }
+  const statusEl = document.getElementById('status');
+  statusEl.textContent = win ? '勝利！' : '敗北…';
+  statusEl.className = win ? 'font-bold text-emerald-400' : 'font-bold text-rose-400';
+  pushResult(win ? 'won' : 'lost');
+  toast(win ? `クリア！ ${state.elapsed}s` : '地雷を踏みました');
+  render();
+}
+
+function render() {
+  const board = document.getElementById('board');
+  board.innerHTML = '';
+  for (let r = 0; r < state.rows; r++) {
+    const row = document.createElement('div');
+    row.className = 'flex';
+    for (let c = 0; c < state.cols; c++) {
+      const cell = document.createElement('div');
+      cell.setAttribute('role', 'gridcell');
+      const isRev = state.revealed[r][c];
+      const isFlag = state.flagged[r][c];
+      const v = state.board[r][c];
+      if (isRev) {
+        if (v === -1) {
+          cell.className = 'cell cell-mine';
+          cell.textContent = '*';
+        } else {
+          cell.className = 'cell cell-open';
+          if (v > 0) {
+            cell.classList.add('c' + v);
+            cell.textContent = v;
+          }
+        }
+      } else {
+        cell.className = 'cell cell-closed';
+        if (isFlag) {
+          cell.classList.add('cell-flag');
+          cell.textContent = '⚑';
+        }
+      }
+      cell.setAttribute('aria-label', `行${r+1}列${c+1}${isRev ? (v===-1?' 地雷': v?` ${v}`:' 空') : isFlag?' フラグ':' 未開'}`);
+      cell.addEventListener('click', () => onLeftClick(r, c));
+      cell.addEventListener('contextmenu', e => { e.preventDefault(); onRightClick(r, c); });
+      row.appendChild(cell);
+    }
+    board.appendChild(row);
+  }
+}
+
+document.getElementById('new-btn').addEventListener('click', newGame);
+document.getElementById('difficulty').addEventListener('change', e => {
+  state.difficulty = e.target.value;
+  newGame();
+});
+document.getElementById('clear-stats').addEventListener('click', () => {
+  if (confirm('統計を全削除しますか？')) {
+    localStorage.removeItem(STORAGE_KEY);
+    renderStats();
+    toast('統計クリア');
+  }
+});
+
+renderStats();
+newGame();
+</script>
+</body>
+</html>
